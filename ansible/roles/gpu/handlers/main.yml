@@ -1,0 +1,10 @@
+---
+# Handlers for gpu role
+- name: Reload systemd
+  ansible.builtin.systemd:
+    daemon_reload: true
+  become: true
+
+- name: Display operator install result
+  ansible.builtin.debug:
+    msg: "GPU Operator deployed. Check pods: kubectl get pods -n {{ gpu_operator_namespace }}"

@@ -1,0 +1,12 @@
+---
+# gpu role - tasks
+
+# Host-driver path
+- name: Include host-driver tasks (install drivers/toolkit/device-plugin)
+  ansible.builtin.include_tasks: host-driver.yml
+  when: not (gpu_use_operator | bool)
+
+# Operator path
+- name: Include GPU Operator tasks (Helm-managed stack)
+  ansible.builtin.include_tasks: operator.yml
+  when: gpu_use_operator | bool

@@ -1,0 +1,24 @@
+---
+# Default variables for gpu role
+
+# Deployment mode: operator (Helm-based) vs host-driver (manual)
+gpu_use_operator: false  # Set true for cloud/multi-node, false for homelab
+
+# Host-driver mode settings (when gpu_use_operator: false)
+gpu_install_driver: false  # Install drivers on host via ubuntu-drivers
+gpu_driver_package: ubuntu-drivers-common
+gpu_nvidia_ctk_runtime: containerd
+gpu_reboot_after_driver_install: true
+gpu_deploy_device_plugin: true  # Deploy device-plugin DaemonSet
+gpu_kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+gpu_run_cuda_sample: false  # Optionally run a simple CUDA sample to verify GPU access
+gpu_cuda_sample_timeout: 30  # Seconds to wait for the CUDA sample pod to become Ready
+
+# Operator mode settings (when gpu_use_operator: true)
+gpu_operator_namespace: nvidia-gpu-operator
+gpu_operator_version: v24.9.0  # Latest stable as of Dec 2024
+gpu_operator_driver_enabled: true  # Let operator manage drivers (for cloud)
+gpu_operator_toolkit_enabled: true
+gpu_operator_device_plugin_enabled: true
+gpu_operator_gfd_enabled: true  # GPU Feature Discovery (node labels)
+gpu_operator_dcgm_exporter_enabled: true  # Monitoring metrics

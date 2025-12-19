@@ -1,0 +1,11 @@
+[Unit]
+Description=Ensure NVIDIA GPU device plugin is registered with kubelet
+After=containerd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/nvidia-device-ready.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

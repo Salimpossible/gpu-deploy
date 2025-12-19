@@ -1,0 +1,9 @@
+---
+# Handlers for k3s role
+# Handlers only run if notified by a task (via 'notify:')
+
+- name: Restart k3s
+  ansible.builtin.service:
+    name: k3s
+    state: restarted
+  become: true

@@ -1,0 +1,46 @@
+# GPU Operator Helm values (templated by Ansible)
+# This file configures which components the operator manages
+
+# Driver management
+driver:
+  enabled: {{ gpu_operator_driver_enabled | lower }}  # true = operator installs drivers (cloud), false = use host drivers (homelab)
+{% if not gpu_operator_driver_enabled %}
+  # When disabled, operator expects drivers already on host
+  # This is what we use for homelab where we run ubuntu-drivers autoinstall
+{% endif %}
+
+# Container toolkit (nvidia-container-toolkit + runtime config)
+toolkit:
+  enabled: {{ gpu_operator_toolkit_enabled | lower }}
+
+# Device plugin (exposes nvidia.com/gpu to kubelet)
+devicePlugin:
+  enabled: {{ gpu_operator_device_plugin_enabled | lower }}
+  # This is the same as the DaemonSet we manually applied before
+
+# GPU Feature Discovery (labels nodes with GPU capabilities)
+gfd:
+  enabled: {{ gpu_operator_gfd_enabled | lower }}
+  # Adds labels like nvidia.com/cuda.driver.major, nvidia.com/gpu.product, etc.
+
+# DCGM Exporter (Prometheus metrics for GPU utilization, temp, memory)
+dcgmExporter:
+  enabled: {{ gpu_operator_dcgm_exporter_enabled | lower }}
+  # Exposes metrics on :9400/metrics for Prometheus to scrape
+  # Example: DCGM_FI_DEV_GPU_UTIL (GPU usage %), DCGM_FI_DEV_GPU_TEMP
+
+# Operator itself
+operator:
+  defaultRuntime: containerd  # Works with k3s out of the box
+
+# Node feature discovery (optional, for advanced node labeling)
+nfd:
+  enabled: false  # Not needed for simple GPU workloads
+
+# MIG manager (for A100/H100 multi-instance GPUs)
+migManager:
+  enabled: false  # Your RTX 3060 Ti doesn't support MIG
+
+# Validator (runs test jobs to verify GPU stack)
+validator:
+  enabled: false  # Optional, we can validate manually

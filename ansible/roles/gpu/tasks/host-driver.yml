@@ -1,0 +1,130 @@
+---
+# Host-driver mode tasks: install drivers/toolkit, systemd helper, device-plugin
+
+- name: Install NVIDIA driver packages (if enabled)
+  when:
+    - gpu_install_driver | bool
+    - ansible_facts['pkg_mgr'] == 'apt'
+  block:
+    - name: Ensure apt cache is updated
+      ansible.builtin.apt:
+        update_cache: true
+
+    - name: Install ubuntu-drivers-common
+      ansible.builtin.apt:
+        name: "{{ gpu_driver_package }}"
+        state: present
+
+    - name: Run ubuntu-drivers autoinstall
+      ansible.builtin.command: ubuntu-drivers autoinstall
+      args:
+        creates: /usr/bin/nvidia-smi
+      register: driver_install
+
+    - name: Check if reboot is required
+      ansible.builtin.stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: Reboot if driver was installed and reboot flag is set
+      ansible.builtin.reboot:
+        msg: "Rebooting after NVIDIA driver install"
+        reboot_timeout: 600
+      when:
+        - gpu_reboot_after_driver_install | bool
+        - reboot_required_file.stat.exists or driver_install.changed
+
+    - name: Wait for system to become reachable after reboot
+      ansible.builtin.wait_for_connection:
+        delay: 30
+        timeout: 300
+      when:
+        - gpu_reboot_after_driver_install | bool
+        - reboot_required_file.stat.exists or driver_install.changed
+
+- name: Check nvidia-smi is present
+  ansible.builtin.command: nvidia-smi -L
+  register: nvidia_smi_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if nvidia-smi not available and driver install was requested
+  ansible.builtin.fail:
+    msg: "nvidia-smi not found; driver may not be installed correctly"
+  when:
+    - gpu_install_driver | bool
+    - nvidia_smi_check.rc != 0
+
+- name: Ensure apt cache is updated
+  ansible.builtin.apt:
+    update_cache: true
+  when: ansible_facts['pkg_mgr'] == 'apt'
+
+- name: Install nvidia-container-toolkit
+  ansible.builtin.apt:
+    name: nvidia-container-toolkit
+    state: present
+  when: ansible_facts['pkg_mgr'] == 'apt'
+
+- name: Configure container runtime for nvidia (nvidia-ctk)
+  ansible.builtin.command: nvidia-ctk runtime configure --runtime={{ gpu_nvidia_ctk_runtime | default('containerd') }}
+  args:
+    creates: /etc/containerd/conf.d/99-nvidia.toml
+
+- name: Restart container runtime
+  ansible.builtin.service:
+    name: "{{ 'containerd' if gpu_nvidia_ctk_runtime == 'containerd' else 'docker' }}"
+    state: restarted
+
+- name: Copy nvidia-device-ready script
+  ansible.builtin.copy:
+    src: nvidia-device-ready.sh
+    dest: /usr/local/bin/nvidia-device-ready.sh
+    mode: '0755'
+
+- name: Deploy systemd unit for nvidia-device-ready
+  ansible.builtin.template:
+    src: nvidia-device-ready.service.j2
+    dest: /etc/systemd/system/nvidia-device-ready.service
+    mode: '0644'
+
+- name: Reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: true
+  changed_when: false
+
+- name: Enable and start nvidia-device-ready service
+  ansible.builtin.systemd:
+    name: nvidia-device-ready.service
+    enabled: true
+    state: started
+
+- name: Deploy NVIDIA device-plugin DaemonSet
+  ansible.builtin.command: kubectl apply -f {{ role_path }}/files/nvidia-device-plugin-daemonset.yaml
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  register: device_plugin_apply
+  changed_when: "'created' in device_plugin_apply.stdout or 'configured' in device_plugin_apply.stdout"
+
+- name: Wait for device-plugin pods to be ready
+  ansible.builtin.command: kubectl wait --for=condition=Ready pod -n kube-system -l name=nvidia-device-plugin-ds --timeout=120s
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  register: dp_wait
+  failed_when: false
+  changed_when: false
+
+- name: Refresh device-plugin pods (if systemd helper triggered)
+  ansible.builtin.shell: |
+    export KUBECONFIG={{ gpu_kubeconfig_path }}
+    kubectl delete pod -n kube-system -l name=nvidia-device-plugin-ds --ignore-not-found=true
+  args:
+    executable: /bin/bash
+  register: dp_refresh
+  failed_when: false
+  changed_when: dp_refresh.rc == 0
+
+- name: Include CUDA verification tasks (optional)
+  ansible.builtin.include_tasks: verify-cuda.yml
+  when:
+    - gpu_run_cuda_sample | bool

@@ -1,0 +1,205 @@
+---
+# gpu role - tasks
+
+#
+# PATH 1: Host-driver mode (homelab, manual control)
+# Installs drivers on host, toolkit, systemd helper
+#
+- name: Host-driver mode setup
+  block:
+
+    # Optional: Install NVIDIA driver
+    - name: Install NVIDIA driver packages (if enabled)
+  block:
+    - name: Ensure apt cache is updated
+      apt:
+        update_cache: yes
+
+    - name: Install ubuntu-drivers-common
+      apt:
+        name: "{{ gpu_driver_package }}"
+        state: present
+
+    - name: Run ubuntu-drivers autoinstall
+      command: ubuntu-drivers autoinstall
+      args:
+        creates: /usr/bin/nvidia-smi
+      register: driver_install
+
+    - name: Check if reboot is required
+      stat:
+        path: /var/run/reboot-required
+      register: reboot_required_file
+
+    - name: Reboot if driver was installed and reboot flag is set
+      reboot:
+        msg: "Rebooting after NVIDIA driver install"
+        reboot_timeout: 600
+      when: 
+        - gpu_reboot_after_driver_install | bool
+        - reboot_required_file.stat.exists or driver_install.changed
+
+    - name: Wait for system to become reachable after reboot
+      wait_for_connection:
+        delay: 30
+        timeout: 300
+      when: 
+        - gpu_reboot_after_driver_install | bool
+        - reboot_required_file.stat.exists or driver_install.changed
+
+  when: 
+    - gpu_install_driver | bool
+    - ansible_facts['pkg_mgr'] == 'apt'
+
+# Verify driver installation
+- name: Check nvidia-smi is present
+  command: nvidia-smi -L
+  register: nvidia_smi_check
+  failed_when: false
+  changed_when: false
+
+- name: Fail if nvidia-smi not available and driver install was requested
+  fail:
+    msg: "nvidia-smi not found; driver may not be installed correctly"
+  when:
+    - gpu_install_driver | bool
+    - nvidia_smi_check.rc != 0
+
+# Install container toolkit
+- name: Ensure apt cache is updated
+  apt:
+    update_cache: yes
+  when: ansible_facts['pkg_mgr'] == 'apt'
+
+- name: Install nvidia-container-toolkit
+  apt:
+    name: nvidia-container-toolkit
+    state: present
+  when: ansible_facts['pkg_mgr'] == 'apt'
+
+- name: Configure container runtime for nvidia (nvidia-ctk)
+  command: nvidia-ctk runtime configure --runtime={{ gpu_nvidia_ctk_runtime | default('containerd') }}
+  args:
+    creates: /etc/containerd/conf.d/99-nvidia.toml
+
+- name: Restart container runtime
+  service:
+    name: "{{ 'containerd' if gpu_nvidia_ctk_runtime == 'containerd' else 'docker' }}"
+    state: restarted
+
+- name: Copy nvidia-device-ready script
+  copy:
+    src: nvidia-device-ready.sh
+    dest: /usr/local/bin/nvidia-device-ready.sh
+    mode: '0755'
+
+- name: Deploy systemd unit for nvidia-device-ready
+  template:
+    src: nvidia-device-ready.service.j2
+    dest: /etc/systemd/system/nvidia-device-ready.service
+    mode: '0644'
+  notify: reload systemd
+
+- name: Enable and start nvidia-device-ready service
+  systemd:
+    name: nvidia-device-ready.service
+    enabled: yes
+    state: started
+  when: not (gpu_use_operator | bool)
+
+- name: Deploy NVIDIA device-plugin DaemonSet
+  command: kubectl apply -f {{ role_path }}/files/nvidia-device-plugin-daemonset.yaml
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  register: device_plugin_apply
+  changed_when: "'created' in device_plugin_apply.stdout or 'configured' in device_plugin_apply.stdout"
+  when: not (gpu_use_operator | bool)
+
+- name: Wait for device-plugin pods to be ready
+  command: kubectl wait --for=condition=Ready pod -n kube-system -l name=nvidia-device-plugin-ds --timeout=120s
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  register: dp_wait
+  failed_when: false
+  changed_when: false
+  when: not (gpu_use_operator | bool)
+
+- name: Refresh device-plugin pods (if systemd helper triggered)
+  shell: |
+    export KUBECONFIG={{ gpu_kubeconfig_path }}
+    kubectl delete pod -n kube-system -l name=nvidia-device-plugin-ds --ignore-not-found=true
+  args:
+    executable: /bin/bash
+  register: dp_refresh
+  failed_when: false
+  changed_when: dp_refresh.rc == 0
+  when: not (gpu_use_operator | bool)
+
+#
+# PATH 2: GPU Operator mode (cloud, Helm-managed)
+# Installs Helm, adds NVIDIA repo, deploys operator
+#
+- name: GPU Operator mode setup
+  block:
+
+    - name: Check if Helm is installed
+      command: which helm
+      register: helm_check
+      failed_when: false
+      changed_when: false
+
+    - name: Install Helm (if not present)
+      block:
+        - name: Download Helm install script
+          get_url:
+            url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+            dest: /tmp/get_helm.sh
+            mode: '0755'
+
+        - name: Run Helm install script
+          command: /tmp/get_helm.sh
+          args:
+            creates: /usr/local/bin/helm
+      when: helm_check.rc != 0
+
+    - name: Add NVIDIA Helm repository
+      command: helm repo add nvidia https://nvidia.github.io/gpu-operator
+      changed_when: false
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+
+    - name: Update Helm repositories
+      command: helm repo update
+      changed_when: false
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+
+    - name: Create operator namespace
+      command: kubectl create namespace {{ gpu_operator_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+
+    - name: Template GPU Operator Helm values
+      template:
+        src: gpu-operator-values.yaml.j2
+        dest: /tmp/gpu-operator-values.yaml
+        mode: '0644'
+
+    - name: Deploy GPU Operator via Helm
+      command: >
+        helm upgrade --install gpu-operator nvidia/gpu-operator
+        --namespace {{ gpu_operator_namespace }}
+        --version {{ gpu_operator_version }}
+        --values /tmp/gpu-operator-values.yaml
+        --wait
+        --timeout 10m
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: operator_install
+
+    - name: Display operator install result
+      debug:
+        msg: "GPU Operator deployed. Check pods: kubectl get pods -n {{ gpu_operator_namespace }}"
+      when: operator_install.changed
+
+  when: gpu_use_operator | bool  # Only run if operator mode enabled

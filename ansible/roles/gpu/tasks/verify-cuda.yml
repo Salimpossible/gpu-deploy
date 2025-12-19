@@ -1,0 +1,120 @@
+---
+# CUDA sample verification tasks with diagnostics and cleanup
+
+- name: CUDA sample verification
+  block:
+    - name: Delete previous CUDA sample pod (if any)
+      ansible.builtin.command: kubectl delete pod cuda-vectoradd --ignore-not-found=true
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      changed_when: false
+      failed_when: false
+
+    - name: Apply CUDA sample manifest
+      ansible.builtin.command: kubectl apply -f {{ role_path }}/files/cuda-vectoradd.yaml
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_apply
+      changed_when: "'created' in cuda_apply.stdout or 'configured' in cuda_apply.stdout"
+
+    - name: Wait for CUDA sample pod to be Ready
+      ansible.builtin.command: kubectl wait --for=condition=Ready pod/cuda-vectoradd --timeout={{ gpu_cuda_sample_timeout }}s
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_wait
+      changed_when: false
+
+    - name: Show CUDA sample logs
+      ansible.builtin.command: kubectl logs cuda-vectoradd
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_logs
+      changed_when: false
+
+    - name: Display CUDA sample output
+      ansible.builtin.debug:
+        msg: "CUDA sample output: {{ cuda_logs.stdout }}"
+
+  rescue:
+    - name: Get CUDA sample pod status
+      ansible.builtin.command: kubectl get pod cuda-vectoradd -o wide
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_pod_wide
+      changed_when: false
+      failed_when: false
+
+    - name: Describe CUDA sample pod
+      ansible.builtin.command: kubectl describe pod cuda-vectoradd
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_pod_describe
+      changed_when: false
+      failed_when: false
+
+    - name: Device plugin pods state
+      ansible.builtin.command: kubectl -n kube-system get pods -l name=nvidia-device-plugin-ds -o wide
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: dp_pods
+      changed_when: false
+      failed_when: false
+
+    - name: CUDA sample logs (if any)
+      ansible.builtin.command: kubectl logs cuda-vectoradd
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_logs_rescue
+      changed_when: false
+      failed_when: false
+
+    - name: CUDA sample previous logs (if restart)
+      ansible.builtin.command: kubectl logs cuda-vectoradd --previous
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: cuda_prev_logs
+      changed_when: false
+      failed_when: false
+
+    - name: Node GPU allocatable
+      ansible.builtin.command: kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}'
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: node_gpu
+      changed_when: false
+      failed_when: false
+
+    - name: Recent cluster events (last few)
+      ansible.builtin.shell: |
+        set -o pipefail
+        kubectl get events --all-namespaces --sort-by=.lastTimestamp | tail -n 50
+      args:
+        executable: /bin/bash
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      register: recent_events
+      changed_when: false
+      failed_when: false
+
+    - name: Show diagnostics
+      ansible.builtin.debug:
+        msg:
+          - "CUDA pod (wide):\n{{ cuda_pod_wide.stdout | default('') }}"
+          - "CUDA pod (describe):\n{{ cuda_pod_describe.stdout | default('') }}"
+          - "Device plugin pods:\n{{ dp_pods.stdout | default('') }}"
+          - "CUDA logs:\n{{ cuda_logs_rescue.stdout | default('') }}"
+          - "CUDA prev logs:\n{{ cuda_prev_logs.stdout | default('') }}"
+          - "Node allocatable GPUs:\n{{ node_gpu.stdout | default('') }}"
+          - "Recent events:\n{{ recent_events.stdout | default('') }}"
+
+    - name: Fail CUDA verification
+      ansible.builtin.fail:
+        msg: "CUDA verification failed. Check diagnostics above: image pull, device-plugin readiness, or runtime configuration may be the cause."
+
+  always:
+    - name: Cleanup CUDA sample pod
+      ansible.builtin.command: kubectl delete pod cuda-vectoradd --ignore-not-found=true
+      environment:
+        KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+      changed_when: false
+      failed_when: false

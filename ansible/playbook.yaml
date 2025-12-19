@@ -1,0 +1,8 @@
+- name: GPU host-only playbook
+  hosts: gpu_nodes
+  become: true
+  roles:
+    - role: gpu
+      vars:
+        gpu_install_driver: false  # set true if role includes driver install
+        gpu_nvidia_ctk_runtime: containerd

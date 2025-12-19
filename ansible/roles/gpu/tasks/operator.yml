@@ -1,0 +1,69 @@
+---
+# GPU Operator mode tasks: install Helm (if needed) and deploy operator via Helm
+
+- name: Check if Helm is installed
+  ansible.builtin.command: which helm
+  register: helm_check
+  failed_when: false
+  changed_when: false
+
+- name: Install Helm (if not present)
+  when: helm_check.rc != 0
+  block:
+    - name: Download Helm install script
+      ansible.builtin.get_url:
+        url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+        dest: /tmp/get_helm.sh
+        mode: '0755'
+
+    - name: Run Helm install script
+      ansible.builtin.command: /tmp/get_helm.sh
+      args:
+        creates: /usr/local/bin/helm
+
+- name: Add NVIDIA Helm repository
+  ansible.builtin.command: helm repo add nvidia https://nvidia.github.io/gpu-operator
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+
+- name: Update Helm repositories
+  ansible.builtin.command: helm repo update
+  changed_when: false
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+
+- name: Create operator namespace
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl create namespace {{ gpu_operator_namespace }} --dry-run=client -o yaml | kubectl apply -f -
+  args:
+    executable: /bin/bash
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  changed_when: false
+
+- name: Template GPU Operator Helm values
+  ansible.builtin.template:
+    src: gpu-operator-values.yaml.j2
+    dest: /tmp/gpu-operator-values.yaml
+    mode: '0644'
+
+- name: Deploy GPU Operator via Helm
+  ansible.builtin.command: >
+    helm upgrade --install gpu-operator nvidia/gpu-operator
+    --namespace {{ gpu_operator_namespace }}
+    --version {{ gpu_operator_version }}
+    --values /tmp/gpu-operator-values.yaml
+    --wait
+    --timeout 10m
+  environment:
+    KUBECONFIG: "{{ gpu_kubeconfig_path }}"
+  register: operator_install
+  changed_when: "'deployed' in operator_install.stdout or 'upgraded' in operator_install.stdout"
+  notify: Display operator install result
+
+- name: Include CUDA verification tasks (optional)
+  ansible.builtin.include_tasks: verify-cuda.yml
+  when:
+    - gpu_run_cuda_sample | bool

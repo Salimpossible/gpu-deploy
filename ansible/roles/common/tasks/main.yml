@@ -1,0 +1,57 @@
+---
+# common role - system prerequisites
+# This role installs base packages needed for k3s and GPU setup
+
+# TASK 1: Update apt cache
+# Why: ensure we have latest package lists
+# Module: apt with update_cache
+- name: Update apt cache
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 3600
+  when:
+    - common_update_cache | bool
+    - ansible_facts['pkg_mgr'] == 'apt'
+
+# TASK 2: Upgrade all packages (optional)
+# Why: keep system up to date
+# Only runs if common_upgrade_packages is true
+- name: Upgrade all packages (if enabled)
+  ansible.builtin.apt:
+    upgrade: dist
+  when:
+    - common_upgrade_packages | bool
+    - ansible_facts['pkg_mgr'] == 'apt'
+
+# TASK 3: Install common system packages
+# Why: these are needed by k3s, kubectl, and our scripts
+# Module: apt installs multiple packages at once
+- name: Install common system packages
+  ansible.builtin.apt:
+    name: "{{ common_packages }}"
+    state: present
+  when: ansible_facts['pkg_mgr'] == 'apt'
+
+# TASK 4: Ensure time is synchronized
+# Why: k3s requires accurate time for certificates
+# Module: service ensures systemd-timesyncd is running
+- name: Ensure systemd-timesyncd is enabled and started
+  ansible.builtin.service:
+    name: systemd-timesyncd
+    state: started
+    enabled: true
+
+# TASK 5: Check if reboot is required (after package updates)
+# Why: kernel or critical packages may need reboot
+# Module: stat checks if file exists
+- name: Check if reboot is required
+  ansible.builtin.stat:
+    path: /var/run/reboot-required
+  register: reboot_required_file
+
+# TASK 6: Notify if reboot is needed (informational)
+# Why: let user know if manual reboot is needed
+- name: Display reboot requirement message
+  ansible.builtin.debug:
+    msg: "WARNING: System requires reboot after package updates. This will be handled by GPU role if driver install is enabled."
+  when: reboot_required_file.stat.exists

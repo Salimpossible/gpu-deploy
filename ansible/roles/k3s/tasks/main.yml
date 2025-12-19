@@ -1,0 +1,80 @@
+---
+# k3s role - installation tasks
+# These run in order from top to bottom
+
+# TASK 1: Check if k3s is already installed
+# Why: avoid reinstalling if it's already there
+- name: Check if k3s is already installed
+  ansible.builtin.command: k3s --version
+  register: k3s_installed_check
+  failed_when: false
+  changed_when: false
+
+# TASK 2: Download k3s install script
+# Why: k3s provides an official install script
+# Module: get_url downloads files
+- name: Download k3s install script
+  ansible.builtin.get_url:
+    url: "{{ k3s_install_script_url }}"
+    dest: /tmp/k3s-install.sh
+    mode: '0755'
+  when: k3s_installed_check.rc != 0
+
+# TASK 3: Install k3s
+# Why: run the install script with our custom args
+# Module: shell runs shell commands
+# Environment: passes variables to the script
+- name: Install k3s
+  ansible.builtin.shell: |
+    INSTALL_K3S_VERSION="{{ k3s_version }}" \
+    INSTALL_K3S_EXEC="server {{ k3s_server_extra_args }}" \
+    /tmp/k3s-install.sh
+  args:
+    creates: /usr/local/bin/k3s
+  when: k3s_installed_check.rc != 0
+  notify: Restart k3s
+
+# TASK 4: Wait for k3s to be ready
+# Why: k3s takes a few seconds to start
+# Module: wait_for checks if a file exists
+- name: Wait for k3s kubeconfig to be created
+  ansible.builtin.wait_for:
+    path: "{{ k3s_kubeconfig_path }}"
+    timeout: "{{ k3s_ready_timeout }}"
+
+# TASK 5: Verify k3s is running
+# Module: service checks service status
+- name: Ensure k3s service is running
+  ansible.builtin.service:
+    name: k3s
+    state: started
+    enabled: true
+
+# TASK 6: Copy kubeconfig to user home (optional convenience)
+# Why: so you can run kubectl without sudo
+- name: Create .kube directory for current user
+  ansible.builtin.file:
+    path: "{{ ansible_env.HOME }}/.kube"
+    state: directory
+    mode: '0755'
+
+- name: Copy kubeconfig to user home
+  ansible.builtin.copy:
+    src: "{{ k3s_kubeconfig_path }}"
+    dest: "{{ k3s_local_kubeconfig }}"
+    remote_src: true
+    mode: '0600'
+
+# TASK 7: Wait for k3s node to be Ready
+# Why: cluster needs a moment to fully initialize
+- name: Wait for k3s node to be Ready
+  ansible.builtin.shell: |
+    set -o pipefail
+    kubectl get nodes --kubeconfig={{ k3s_kubeconfig_path }} -o json | jq -r '.items[0].status.conditions[] | select(.type=="Ready") | .status'
+  args:
+    executable: /bin/bash
+  register: node_ready
+  until: node_ready.stdout == "True"
+  retries: 30
+  delay: 10
+  changed_when: false

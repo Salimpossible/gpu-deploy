@@ -1,0 +1,27 @@
+---
+# Default variables for k3s role
+# These can be overridden in your playbook or inventory
+
+# k3s version to install (or 'latest')
+k3s_version: v1.28.5+k3s1
+
+# k3s install script URL
+k3s_install_script_url: https://get.k3s.io
+
+# Server mode: true = control-plane, false = agent (worker only)
+k3s_server_mode: true
+
+# Extra k3s server arguments (passed to k3s install script)
+# For single-node with GPU, we disable some unused components
+k3s_server_extra_args: >-
+  --disable traefik
+  --write-kubeconfig-mode 644
+
+# Path to kubeconfig (will be created by k3s)
+k3s_kubeconfig_path: /etc/rancher/k3s/k3s.yaml
+
+# Local kubeconfig copy destination (for convenience)
+k3s_local_kubeconfig: "{{ ansible_env.HOME }}/.kube/config"
+
+# Wait for k3s to be ready (seconds)
+k3s_ready_timeout: 300
